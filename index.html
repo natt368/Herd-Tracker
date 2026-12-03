@@ -839,7 +839,7 @@
 /* =========================================================
    STATE
 ========================================================= */
-var state = { animals: [], events: [], breeding: [], pastures: [], breeds: [], vaccines: [] };
+var state = { animals: [], events: [], breeding: [], pastures: [], breeds: [], vaccines: [], buyers: [] };
 var currentTab = 'dashboard';
 // status: 'inherd' = everything still in the herd (Active + Active – Preg); 'active' = Active only.
 var animalFilters = { search:'', klass:'all', status:'inherd', pasture:'all' };
@@ -873,18 +873,18 @@ function currentPairs(){
    Records live in this browser's IndexedDB (localStorage only if IndexedDB fails).
    The Google Drive backup (below) is a copy of that, not the only place the data lives.
    Every animal, health event, reproduction record and pasture carries its own `updated`
-   time; breeds, vaccines and tag colours keep theirs in `stamps`. Deleted records are
+   time; breeds, vaccines, tag colours and buyers keep theirs in `stamps`. Deleted records are
    remembered as tombstones (`tombs`), so a merge never brings a deleted record back.
 ========================================================= */
 var RECORD_COLS = ['animals','events','breeding','pastures'];
-var LIST_COLS = ['breeds','vaccines','tagColors'];
+var LIST_COLS = ['breeds','vaccines','tagColors','buyers'];
 var ALL_COLS = RECORD_COLS.concat(LIST_COLS);
 var COL_KEYS = {
   animals: r=>r.id, events: r=>r.id, breeding: r=>r.id, pastures: r=>r.id,
   breeds: r=>String(r.name||'').trim().toLowerCase(), vaccines: r=>String(r).trim().toLowerCase(),
-  tagColors: r=>String(r.letter||'').trim().toUpperCase(),
+  tagColors: r=>String(r.letter||'').trim().toUpperCase(), buyers: r=>String(r).trim().toLowerCase(),
 };
-var COL_WORDS = { animals:'animal', events:'health event', breeding:'reproduction record', pastures:'pasture', breeds:'breed', vaccines:'vaccine', tagColors:'tag colour' };
+var COL_WORDS = { animals:'animal', events:'health event', breeding:'reproduction record', pastures:'pasture', breeds:'breed', vaccines:'vaccine', tagColors:'tag colour', buyers:'buyer' };
 // Records saved before time stamps existed count as older than any edit.
 var OLD_STAMP = '2000-01-01T00:00:00.000Z';
 var LOG_MAX = 3000;
@@ -904,6 +904,7 @@ function normalizeState(parsed){
       return { name: b.name, color: b.color || BREED_PALETTE[idx % BREED_PALETTE.length] };
     }),
     vaccines: parsed.vaccines || [],
+    buyers: (parsed.buyers || []).map(b=>String(b||'').trim()).filter(Boolean),
     tagColors: (parsed.tagColors || []).filter(t=> t && t.letter).map(t=>({ letter: String(t.letter).trim().toUpperCase(), color: t.color || '#888888' })),
   };
 }
@@ -979,6 +980,7 @@ function recordLabel(col, r){
     if(col==='pastures') return r.name || 'Pasture';
     if(col==='breeds') return r.name;
     if(col==='vaccines') return String(r);
+    if(col==='buyers') return 'Buyer ' + String(r);
     if(col==='tagColors') return 'Year letter ' + r.letter;
   }catch(e){}
   return COL_WORDS[col];
@@ -2011,6 +2013,58 @@ function removeBreedByIndex(idx){
   toast('Breed removed');
 }
 
+/* ---------- Buyer list ----------
+   People and sale barns the cattle are sold to. Picked from a dropdown when logging a sale. */
+function buyerNames(){ return (state.buyers||[]).slice().sort((a,b)=>a.localeCompare(b)); }
+function buyerOptionsHtml(selected){
+  const names = buyerNames();
+  if(selected && !names.some(n=>n.toLowerCase()===String(selected).toLowerCase())) names.push(selected);
+  return `<option value="">${names.length ? '— Choose buyer —' : 'No buyers yet: add them in Settings ⚙ → Buyers'}</option>` +
+    names.map(n=>`<option value="${escapeHtml(n)}" ${selected && n.toLowerCase()===String(selected).toLowerCase() ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('');
+}
+var buyerChipCache = [];
+function renderBuyerChips(){
+  buyerChipCache = buyerNames();
+  if(buyerChipCache.length===0) return `<p class="hint" style="margin:0;">No buyers added yet.</p>`;
+  return `<div class="chip-toggle">${buyerChipCache.map((name, idx)=>
+    `<span class="chip" style="display:inline-flex; align-items:center; gap:6px;">${escapeHtml(name)} <button type="button" onclick="removeBuyerByIndex(${idx})" title="Remove" style="background:none; border:none; color:inherit; cursor:pointer; font-weight:700; padding:0 2px; line-height:1; font-size:14px;">×</button></span>`
+  ).join('')}</div>`;
+}
+function refreshBuyerChipList(){
+  const el = document.getElementById('buyer-chip-list');
+  if(el) el.innerHTML = renderBuyerChips();
+}
+function addBuyerFromSettings(){
+  const input = document.getElementById('new-buyer-input');
+  if(!input) return;
+  const name = input.value.trim();
+  if(!name){ toast('Enter a buyer name'); return; }
+  if(!state.buyers) state.buyers = [];
+  if(state.buyers.some(v=>v.toLowerCase()===name.toLowerCase())){ toast('That buyer is already in the list'); input.value=''; return; }
+  state.buyers.push(name);
+  saveState();
+  input.value = '';
+  refreshBuyerChipList();
+  toast('Buyer added');
+}
+function removeBuyerByIndex(idx){
+  const name = buyerChipCache[idx];
+  if(!name) return;
+  if(!confirm(`Remove "${name}" from the buyer list? Past sales keep the buyer. It just won't show up in the dropdown anymore.`)) return;
+  state.buyers = (state.buyers||[]).filter(v=>v!==name);
+  saveState();
+  refreshBuyerChipList();
+  toast('Buyer removed');
+}
+// The text shown after a sale event: price and buyer.
+function saleDetailText(type, price, buyer){
+  const parts = [];
+  if(type==='Status change') parts.push(statusLabel('sold'));
+  if(price!=='' && price!==undefined && price!==null) parts.push('$' + Number(price).toLocaleString());
+  if(buyer) parts.push('to ' + buyer);
+  return parts.join(' · ');
+}
+
 /* ---------- Vaccine library ---------- */
 function ensureVaccineExists(name){
   const n = (name||'').trim();
@@ -2733,7 +2787,7 @@ function viewAnimals(){
       <table class="ledger">
         <thead><tr>
           <th style="width:28px;"><input type="checkbox" ${allSelected?'checked':''} onchange="toggleSelectAll(this.checked)"></th>
-          <th>Name</th><th>Yr</th><th>Class</th><th>Breed</th><th>DOB</th><th>Age</th><th>Dam</th><th>Pasture</th><th>Weight</th>${animalFilters.status==='sold' ? '<th>Price</th>' : ''}
+          <th>Name</th><th>Yr</th><th>Class</th><th>Breed</th><th>DOB</th><th>Age</th><th>Dam</th><th>Pasture</th><th>Weight</th>${animalFilters.status==='sold' ? '<th>Price</th><th>Buyer</th>' : ''}
         </tr></thead>
         <tbody>
           ${list.map(a=>{
@@ -2749,7 +2803,7 @@ function viewAnimals(){
               <td>${a.damId ? (animalByTag(a.damId) ? eartag(animalByTag(a.damId)) : `<span class="muted" title="No animal in the herd matches “${escapeHtml(a.damId)}”">Not in herd (${escapeHtml(a.damId)})</span>`) : '<span class="muted">—</span>'}</td>
               <td>${escapeHtml(a.pasture)||'<span class="muted">—</span>'}</td>
               <td class="num-cell">${w? w.lbs+' lb' : '<span class="muted">—</span>'}</td>
-              ${animalFilters.status==='sold' ? `<td class="num-cell">${a.salePrice!==undefined && a.salePrice!==''? '$'+Number(a.salePrice).toLocaleString() : '<span class="muted">—</span>'}</td>` : ''}
+              ${animalFilters.status==='sold' ? `<td class="num-cell">${a.salePrice!==undefined && a.salePrice!==''? '$'+Number(a.salePrice).toLocaleString() : '<span class="muted">—</span>'}</td><td>${a.buyer ? escapeHtml(a.buyer) : '<span class="muted">—</span>'}</td>` : ''}
             </tr>`;
           }).join('')}
         </tbody>
@@ -3366,7 +3420,6 @@ function groupHeadHtml(g){
    or weight also updates the animal (its sale price, its weight history). */
 var editEventIds = [];
 function eventIsSale(ev){ return ev.type==='Sale' || (ev.type==='Status change' && ev.newStatus==='sold'); }
-function moneyText(v){ return '$' + Number(v).toLocaleString(); }
 function eventWeightEntry(a, e, date){
   if(!a || !Array.isArray(a.weights)) return -1;
   const d = date || e.date;
@@ -3418,6 +3471,7 @@ function openEditEvents(ids){
         ${['Pregnant','Open'].map(r=>`<option value="${r}" ${ev.pregResult===r?'selected':''}>${r}</option>`).join('')}</select>
         <p class="hint">Changing the latest check also updates the animal's status.</p></div>` : ''}
       ${valueRows}
+      ${isSale ? `<div class="field"><label>Buyer</label><select name="buyer">${buyerOptionsHtml(ev.buyer || (rows[0].a && rows[0].a.status==='sold' ? rows[0].a.buyer : '') || '')}</select></div>` : ''}
       ${ev.general ? '' : `<div class="field"><label>Next due date (optional)</label><input type="date" name="nextDue" value="${escapeHtml(ev.nextDue||'')}"></div>`}
       <div class="field"><label>Notes</label><textarea name="notes" rows="3">${escapeHtml(ev.notes||'')}</textarea></div>
       <div class="modal-actions">
@@ -3460,11 +3514,14 @@ function saveEditEvents(evt){
     }
     const inp = f.elements['v_' + e.id];
     const v = inp ? (inp.value==='' ? '' : Number(inp.value)) : undefined;
-    if(eventIsSale(e) && v!==undefined){
-      if(v==='') delete e.salePrice; else e.salePrice = v;
-      if(e.type==='Sale'){ if(v==='') delete e.detail; else e.detail = moneyText(v); }
-      else e.detail = statusLabel('sold') + (v!=='' ? ' · ' + moneyText(v) : '');
-      if(a && a.status==='sold' && isLatestEventOfType(e)) a.salePrice = v;
+    if(eventIsSale(e)){
+      const price = v!==undefined ? v : (e.salePrice!==undefined ? e.salePrice : '');
+      const buyer = f.buyer ? f.buyer.value.trim() : (e.buyer || '');
+      if(price==='') delete e.salePrice; else e.salePrice = price;
+      if(buyer) e.buyer = buyer; else delete e.buyer;
+      const d = saleDetailText(e.type, price, buyer);
+      if(d) e.detail = d; else delete e.detail;
+      if(a && a.status==='sold' && isLatestEventOfType(e)){ a.salePrice = price; a.buyer = buyer; }
     }
     if(e.type==='Weight Check' && a){
       if(!Array.isArray(a.weights)) a.weights = [];
@@ -4424,6 +4481,13 @@ function viewSettings(){
           <button type="button" class="btn ghost sm" onclick="addVaccineFromSettings()">Add</button>
         </div>
         <div id="vaccine-chip-list">${renderVaccineChips()}</div>`)}
+      ${settingsSection('buyers', '🤝', 'Buyers', 'Who the cattle are sold to', n((state.buyers||[]).length, 'buyer', 'buyers'), `
+        <p class="hint" style="margin:0 0 10px;">Buyers you add here show up in the Buyer dropdown when logging a Sale (or a status change to Sold).</p>
+        <div style="display:flex; gap:8px; margin-bottom:12px;">
+          <input type="text" id="new-buyer-input" placeholder="e.g. Smith Sale Barn" style="flex:1; min-width:0;" onkeydown="if(event.key==='Enter'){event.preventDefault(); addBuyerFromSettings();}">
+          <button type="button" class="btn ghost sm" onclick="addBuyerFromSettings()">Add</button>
+        </div>
+        <div id="buyer-chip-list">${renderBuyerChips()}</div>`)}
       ${settingsSection('tagcolors', '🏷️', 'Tag colors', 'Ear-tag colour for each year letter', n((state.tagColors||[]).length, 'colour', 'colours'), `
         <p class="hint" style="margin:0 0 10px;">Pick the ear-tag colour for each year letter. Animals with that year letter show their tag in this colour everywhere in the app.</p>
         <div style="display:flex; gap:8px; margin-bottom:12px; align-items:center;">
@@ -4505,6 +4569,7 @@ function performReset(){
   state.pastures = [];
   state.breeds = [];
   state.vaccines = [];
+  state.buyers = [];
   selectedAnimalIds.clear();
   // A reset replaces everything on purpose, so the other computers take the empty herd too.
   docMeta.replacedAt = nowIso();
@@ -5267,6 +5332,8 @@ function openEventModal(presetAnimalId, presetGroupIds){
       <div id="event-sale-price-field" style="display:none;" class="field">
         <label>Sale price ($)</label>
         <input type="number" name="eventSalePrice" min="0" step="0.01" placeholder="e.g. 1450">
+        <label style="margin-top:12px;">Buyer</label>
+        <select name="eventBuyer">${buyerOptionsHtml('')}</select>
       </div>
       <div id="treatment-field" style="display:none;" class="field">
         <label>Treatments</label>
@@ -5413,11 +5480,12 @@ function applyEventEffects(a, type, date, treatments, extra){
   extra = extra || {};
   if(type==='Weaning') applyWeaning(a, date);
   if(type==='Death / Loss') a.status = 'deceased';
-  if(type==='Sale'){ a.status = 'sold'; if(extra.salePrice!=='' && extra.salePrice!==undefined) a.salePrice = extra.salePrice; }
+  if(type==='Sale'){ a.status = 'sold'; if(extra.salePrice!=='' && extra.salePrice!==undefined) a.salePrice = extra.salePrice; if(extra.buyer) a.buyer = extra.buyer; }
   if(type==='Pasture move' && extra.pasture!==undefined) a.pasture = extra.pasture;
   if(type==='Status change' && extra.status){
     a.status = extra.status;
     if(extra.status==='sold' && extra.salePrice!=='' && extra.salePrice!==undefined) a.salePrice = extra.salePrice;
+    if(extra.status==='sold' && extra.buyer) a.buyer = extra.buyer;
   }
   if(type==='Treatment' && (treatments||[]).includes('Castrating')) return applyCastration(a);
   return false;
@@ -5460,11 +5528,16 @@ function saveEvent(evt){
   const toPasture = movePasture==='__none__' ? '' : movePasture;
   const newStatus = types.includes('Status change') ? f.newStatus.value : '';
   const salePrice = f.eventSalePrice && f.eventSalePrice.value!=='' ? Number(f.eventSalePrice.value) : '';
-  const extra = { pasture: toPasture, status: newStatus, salePrice };
+  const buyer = f.eventBuyer ? f.eventBuyer.value.trim() : '';
+  const extra = { pasture: toPasture, status: newStatus, salePrice, buyer };
   const extraDetails = type => ({
     ...(type==='Pasture move' ? { toPasture, detail: 'to ' + (toPasture || 'no pasture') } : {}),
-    ...(type==='Status change' ? { newStatus, detail: statusLabel(newStatus) + (newStatus==='sold' && salePrice!=='' ? ' · $' + Number(salePrice).toLocaleString() : '') } : {}),
-    ...(type==='Sale' && salePrice!=='' ? { salePrice, detail: '$' + Number(salePrice).toLocaleString() } : {}),
+    ...(type==='Status change' ? { newStatus, detail: newStatus==='sold' ? saleDetailText(type, salePrice, buyer) : statusLabel(newStatus) } : {}),
+    ...(type==='Status change' && newStatus==='sold' && salePrice!=='' ? { salePrice } : {}),
+    ...(type==='Status change' && newStatus==='sold' && buyer ? { buyer } : {}),
+    ...(type==='Sale' && salePrice!=='' ? { salePrice } : {}),
+    ...(type==='Sale' && buyer ? { buyer } : {}),
+    ...(type==='Sale' && (salePrice!=='' || buyer) ? { detail: saleDetailText(type, salePrice, buyer) } : {}),
   });
 
   if(mode==='group'){
@@ -5770,6 +5843,7 @@ function openDrawer(id){
         <div class="kv"><div class="k">Birth weight</div><div class="v">${(bw=> bw.recorded ? bw.lbs+' lb' : bw.lbs+' lb <span class="muted" style="font-weight:500;">(default)</span>')(birthWeightOf(a))}</div></div>
         <div class="kv"><div class="k">Latest weight</div><div class="v">${latestWeight(a)? latestWeight(a).lbs+' lb':'—'}</div></div>
         ${a.status==='sold' ? `<div class="kv"><div class="k">Sale price</div><div class="v">${a.salePrice!==undefined && a.salePrice!==''? '$'+Number(a.salePrice).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2}) : '—'}</div></div>` : ''}
+        ${a.status==='sold' && a.buyer ? `<div class="kv"><div class="k">Sold to</div><div class="v">${escapeHtml(a.buyer)}</div></div>` : ''}
       </div>
       ${a.notes? `<div class="kv"><div class="k">Notes</div><div class="v" style="font-weight:400;">${escapeHtml(a.notes)}</div></div>`:''}
 
