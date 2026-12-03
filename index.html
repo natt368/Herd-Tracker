@@ -404,6 +404,15 @@
   .drawer-section h4{ font-family:'Roboto Slab',serif; font-size:13.5px; margin:0 0 10px; display:flex; justify-content:space-between; align-items:center;}
   .mini-row{ display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--line-soft); font-size:12.5px; }
   .mini-row:last-child{ border-bottom:none; }
+  .mini-row.clickable{ cursor:pointer; }
+  .mini-row.clickable:hover{ background:var(--surface-2); }
+  .edit-ev-hint{ font-size:11px; color:var(--rust, var(--ink-soft)); font-weight:700; margin-left:6px; white-space:nowrap; }
+  .edit-ev-list{ border:1px solid var(--line-soft); border-radius:var(--radius); background:var(--white); max-height:300px; overflow-y:auto; }
+  .edit-ev-row{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 10px; border-bottom:1px solid var(--line-soft); }
+  .edit-ev-row:last-child{ border-bottom:none; }
+  .edit-ev-row input{ width:120px; flex:none; }
+  .edit-ev-fill{ display:flex; gap:8px; margin-top:8px; }
+  .edit-ev-fill input{ flex:1; min-width:0; }
   .mini-row .t{ font-weight:700; }
   .mini-row .d{ color:var(--ink-soft); font-family:'JetBrains Mono',monospace; font-size:11.5px; }
 
@@ -3299,6 +3308,7 @@ function openGeneralEvent(id){
     <p class="hint" style="margin:0;">Not tied to any animal.</p>
     <div class="modal-actions">
       <button type="button" class="btn danger" style="margin-right:auto;" onclick="deleteGeneralEvent('${ev.id}')">Delete</button>
+      <button type="button" class="btn ghost" onclick="openEditEvents(['${ev.id}'])">Edit</button>
       <button type="button" class="btn rust" onclick="closeModal()">Done</button>
     </div>`;
   document.getElementById('modal-root').innerHTML = modalShell(escapeHtml(ev.title || 'Event'), body);
@@ -3329,7 +3339,8 @@ function openEventGroup(idx){
       </div>`).join('')}
     </div>
     <div class="modal-actions">
-      <button type="button" class="btn danger" style="margin-right:auto;" onclick="deleteEventGroup(${idx})">Delete for all ${g.events.length}</button>
+      <button type="button" class="btn danger" style="margin-right:auto;" onclick="deleteEventGroup(${idx})">${g.events.length>1 ? 'Delete for all ' + g.events.length : 'Delete'}</button>
+      <button type="button" class="btn ghost" onclick="openEditEvents(eventGroupCache[${idx}].events.map(e=>e.id))">Edit</button>
       <button type="button" class="btn rust" onclick="closeModal()">Done</button>
     </div>`;
   document.getElementById('modal-root').innerHTML = modalShell(escapeHtml(ev.type + (detail ? ' · ' + detail : '')), body);
@@ -3337,7 +3348,7 @@ function openEventGroup(idx){
 function deleteEventGroup(idx){
   const g = eventGroupCache[idx];
   if(!g) return;
-  if(!confirm(`Delete this ${g.first.type} record for all ${g.events.length} animals?`)) return;
+  if(!confirm(g.events.length>1 ? `Delete this ${g.first.type} record for all ${g.events.length} animals?` : `Delete this ${g.first.type} record?`)) return;
   const ids = new Set(g.events.map(ev=>ev.id));
   state.events = state.events.filter(ev=>!ids.has(ev.id));
   saveState();
@@ -3347,6 +3358,132 @@ function deleteEventGroup(idx){
 }
 function groupHeadHtml(g){
   return `<span class="eartag group-event">Group event</span> <span class="muted" style="font-size:12px; white-space:nowrap;">${g.events.length} head · ${escapeHtml(eventGroupLabel(g))}</span>`;
+}
+
+/* ---------- Edit a past event ----------
+   Opens for one record or a whole group event. The date, notes, next due date and result apply
+   to every record in it; a sale price or a weight is set animal by animal. A changed sale price
+   or weight also updates the animal (its sale price, its weight history). */
+var editEventIds = [];
+function eventIsSale(ev){ return ev.type==='Sale' || (ev.type==='Status change' && ev.newStatus==='sold'); }
+function moneyText(v){ return '$' + Number(v).toLocaleString(); }
+function eventWeightEntry(a, e, date){
+  if(!a || !Array.isArray(a.weights)) return -1;
+  const d = date || e.date;
+  const exact = a.weights.findIndex(w=> w.date===d && e.weight!==undefined && e.weight!=='' && Number(w.lbs)===Number(e.weight));
+  if(exact>=0) return exact;
+  const sameDay = a.weights.map((w,i)=> w.date===d ? i : -1).filter(i=>i>=0);
+  return sameDay.length===1 ? sameDay[0] : -1;
+}
+function eventValueFor(e, a){
+  if(eventIsSale(e)){
+    if(e.salePrice!==undefined && e.salePrice!=='') return e.salePrice;
+    return a && a.status==='sold' && a.salePrice!==undefined ? a.salePrice : '';
+  }
+  if(e.type==='Weight Check'){
+    if(e.weight!==undefined && e.weight!=='') return e.weight;
+    const i = eventWeightEntry(a, e);
+    return i>=0 ? a.weights[i].lbs : '';
+  }
+  return '';
+}
+function openEditEvents(ids){
+  const evs = (ids||[]).map(id=>state.events.find(e=>e.id===id)).filter(Boolean);
+  if(!evs.length) return;
+  editEventIds = evs.map(e=>e.id);
+  const ev = evs[0];
+  const isSale = eventIsSale(ev), isWeight = ev.type==='Weight Check';
+  const rows = evs.map(e=>({ e, a: animalById(e.animalId) }))
+    .sort((x,y)=> (x.a && y.a) ? byName(x.a, y.a) : (x.a ? -1 : 1));
+  const valueLabel = isSale ? 'Sale price ($)' : 'Weight (lb)';
+  const valueStep = isSale ? '0.01' : '0.1';
+  const valueRows = (isSale || isWeight) ? (rows.length===1
+    ? `<div class="field"><label>${valueLabel}</label><input type="number" name="v_${rows[0].e.id}" min="0" step="${valueStep}" value="${escapeHtml(String(eventValueFor(rows[0].e, rows[0].a)))}" placeholder="${isSale ? 'e.g. 1450' : 'e.g. 650'}"></div>`
+    : `<div class="field"><label>${valueLabel} for each animal</label>
+        <div class="edit-ev-list">${rows.map(({e,a})=>`<div class="edit-ev-row">
+          <span>${a ? eartag(a) : '<span class="muted">Unknown animal</span>'}</span>
+          <input type="number" name="v_${e.id}" min="0" step="${valueStep}" value="${escapeHtml(String(eventValueFor(e, a)))}" aria-label="${valueLabel}${a ? ' for ' + escapeHtml(displayName(a)) : ''}">
+        </div>`).join('')}</div>
+        ${isSale ? `<div class="edit-ev-fill"><input type="number" id="edit-ev-all" min="0" step="0.01" placeholder="Same price for all"><button type="button" class="btn ghost sm" onclick="fillEditEventValues()">Fill all</button></div>` : ''}
+      </div>`) : '';
+  const who = rows.length===1
+    ? (rows[0].a ? escapeHtml(displayName(rows[0].a)) : (ev.general ? 'General event' : 'Unknown animal'))
+    : `${rows.length} head`;
+  const body = `
+    <form onsubmit="saveEditEvents(event)">
+      <p class="hint" style="margin:0 0 12px; font-size:12.5px;">${who}${rows.length>1 ? ' · changes apply to every animal in this event' : ''}</p>
+      ${ev.general ? `<div class="field"><label>What *</label><input name="generalTitle" required value="${escapeHtml(ev.title||'')}"></div>` : ''}
+      <div class="field"><label>Date *</label><input type="date" name="date" required value="${escapeHtml(ev.date||'')}"></div>
+      ${ev.type==='Pregnancy Check' ? `<div class="field"><label>Result</label><select name="pregResult">
+        ${['Pregnant','Open'].map(r=>`<option value="${r}" ${ev.pregResult===r?'selected':''}>${r}</option>`).join('')}</select>
+        <p class="hint">Changing the latest check also updates the animal's status.</p></div>` : ''}
+      ${valueRows}
+      ${ev.general ? '' : `<div class="field"><label>Next due date (optional)</label><input type="date" name="nextDue" value="${escapeHtml(ev.nextDue||'')}"></div>`}
+      <div class="field"><label>Notes</label><textarea name="notes" rows="3">${escapeHtml(ev.notes||'')}</textarea></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn rust">Save changes</button>
+      </div>
+    </form>`;
+  const title = 'Edit ' + (ev.general ? (ev.title || 'event') : ev.type);
+  document.getElementById('modal-root').innerHTML = modalShell(escapeHtml(title), body);
+}
+function fillEditEventValues(){
+  const v = (document.getElementById('edit-ev-all')||{}).value;
+  if(v===undefined || v===''){ toast('Type a price first'); return; }
+  document.querySelectorAll('.edit-ev-list input').forEach(i=>{ i.value = v; });
+}
+// The animal's most recent event of this type (only that one changes the animal's status).
+function isLatestEventOfType(e){
+  return !state.events.some(o=> o.id!==e.id && o.animalId===e.animalId && o.type===e.type && o.date > e.date);
+}
+function saveEditEvents(evt){
+  evt.preventDefault();
+  const f = evt.target;
+  const evs = editEventIds.map(id=>state.events.find(e=>e.id===id)).filter(Boolean);
+  if(!evs.length){ closeModal(); toast('That event is no longer in the records'); return; }
+  const date = f.date.value;
+  if(!date){ toast('Pick a date'); return; }
+  const notes = f.notes.value.trim();
+  if(f.generalTitle && !f.generalTitle.value.trim()){ toast('Say what the event is'); return; }
+  evs.forEach(e=>{
+    const a = animalById(e.animalId);
+    const oldDate = e.date;
+    const wIdx = e.type==='Weight Check' ? eventWeightEntry(a, e, oldDate) : -1;
+    e.date = date;
+    e.notes = notes;
+    if(f.generalTitle) e.title = f.generalTitle.value.trim();
+    if(f.nextDue) e.nextDue = f.nextDue.value || null;
+    if(f.pregResult && e.type==='Pregnancy Check'){
+      e.pregResult = f.pregResult.value;
+      if(a && isLatestEventOfType(e)) applyPregResult(a, e.pregResult);
+    }
+    const inp = f.elements['v_' + e.id];
+    const v = inp ? (inp.value==='' ? '' : Number(inp.value)) : undefined;
+    if(eventIsSale(e) && v!==undefined){
+      if(v==='') delete e.salePrice; else e.salePrice = v;
+      if(e.type==='Sale'){ if(v==='') delete e.detail; else e.detail = moneyText(v); }
+      else e.detail = statusLabel('sold') + (v!=='' ? ' · ' + moneyText(v) : '');
+      if(a && a.status==='sold' && isLatestEventOfType(e)) a.salePrice = v;
+    }
+    if(e.type==='Weight Check' && a){
+      if(!Array.isArray(a.weights)) a.weights = [];
+      const lbs = v!==undefined ? v : (wIdx>=0 ? a.weights[wIdx].lbs : '');
+      if(lbs===''){
+        delete e.weight;
+        if(wIdx>=0) a.weights.splice(wIdx, 1);
+      } else {
+        e.weight = lbs;
+        if(wIdx>=0) a.weights[wIdx] = Object.assign({}, a.weights[wIdx], { date, lbs });
+        else a.weights.push({ date, lbs });
+      }
+    }
+  });
+  saveState();
+  closeModal();
+  render();
+  if(openDrawerId && animalById(openDrawerId)) openDrawer(openDrawerId);
+  toast(evs.length>1 ? `Updated ${evs[0].type} for ${evs.length} animals` : 'Event updated');
 }
 function viewHealth(){
   const events = [...state.events].sort((a,b)=> a.date<b.date?1:-1);
@@ -3366,7 +3503,7 @@ function viewHealth(){
           ${groups.map((g, idx)=>{
             const ev = g.first;
             const a = animalById(ev.animalId);
-            const click = ev.general ? `openGeneralEvent('${ev.id}')` : g.isGroup ? `openEventGroup(${idx})` : (a ? `openDrawer('${a.id}')` : '');
+            const click = ev.general ? `openGeneralEvent('${ev.id}')` : `openEventGroup(${idx})`;
             if(ev.general) return `<tr onclick="${click}">
               <td class="num-cell">${fmtDate(ev.date)}</td>
               <td><span class="eartag group-event">General</span></td>
@@ -5592,8 +5729,10 @@ function deleteBreeding(id){
 /* =========================================================
    DETAIL DRAWER
 ========================================================= */
-function closeDrawer(){ document.getElementById('drawer-root').innerHTML=''; }
+var openDrawerId = '';
+function closeDrawer(){ openDrawerId = ''; document.getElementById('drawer-root').innerHTML=''; }
 function openDrawer(id){
+  openDrawerId = id;
   const a = animalById(id);
   if(!a) return;
   const events = state.events.filter(e=>e.animalId===id).sort((x,y)=> x.date<y.date?1:-1);
@@ -5660,7 +5799,7 @@ function openDrawer(id){
       <div class="drawer-section">
         <h4>Event history</h4>
         ${events.length===0? `<p class="hint">No events logged yet.</p>` :
-          events.map(e=>`<div class="mini-row"><span class="t">${escapeHtml(e.type)}${e.vaccine? ' — '+escapeHtml(e.vaccine):''}${e.treatment? ' — '+escapeHtml(e.treatment):''}${e.detail? ' — '+escapeHtml(e.detail):''}${e.pregResult? ' — '+escapeHtml(e.pregResult):''}${e.notes? ' — '+escapeHtml(e.notes):''}</span><span class="d">${fmtDate(e.date)}</span></div>`).join('')}
+          events.map(e=>`<div class="mini-row clickable" title="Edit this event" onclick="openEditEvents(['${e.id}'])"><span class="t">${escapeHtml(e.type)}${e.vaccine? ' — '+escapeHtml(e.vaccine):''}${e.treatment? ' — '+escapeHtml(e.treatment):''}${e.detail? ' — '+escapeHtml(e.detail):''}${e.pregResult? ' — '+escapeHtml(e.pregResult):''}${e.notes? ' — '+escapeHtml(e.notes):''}</span><span class="d">${fmtDate(e.date)} <span class="edit-ev-hint">Edit ›</span></span></div>`).join('')}
       </div>
     </div>
   </div>`;
